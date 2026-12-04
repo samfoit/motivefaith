@@ -947,3 +947,32 @@ describe("DashboardClient times that differ by day", () => {
     expect(within(section).queryByText(/\d (AM|PM)$/)).not.toBeInTheDocument();
   });
 });
+
+describe("DashboardClient habit order", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("lists habits by today's start time, whatever their end or age", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2025-06-18T07:00:00Z")); // Wednesday
+    const at = (title: string, start: string, end: string, days?: Record<string, { start: string; end: string }>) => ({
+      ...habit,
+      id: title,
+      title,
+      time_window: { start, end, ...(days && { days }) },
+    });
+    renderWithHabits([
+      { ...habit, id: "Any", title: "Any" },
+      at("Nine", "09:00", "09:30"),
+      at("Six", "06:00", "23:00"),
+      // Usually first, but at 10 on Wednesdays.
+      at("Ten", "05:00", "05:30", { "3": { start: "10:00", end: "10:30" } }),
+    ]);
+    await screen.findByRole("button", { name: "Complete Six" });
+    const order = screen
+      .getAllByRole("button", { name: /^Complete / })
+      .map((b) => b.getAttribute("aria-label"));
+    expect(order).toEqual(["Complete Six", "Complete Nine", "Complete Ten", "Complete Any"]);
+  });
+});

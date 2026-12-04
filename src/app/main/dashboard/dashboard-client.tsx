@@ -15,6 +15,7 @@ import {
   isHabitScheduledOn,
   makeupOriginOn,
   parseTimeWindow,
+  sortByStart,
   windowOn,
   type DayWindow,
 } from "@/lib/utils/schedule";
@@ -283,11 +284,6 @@ export function DashboardClient({ headerAction }: DashboardClientProps) {
   });
   const queryKey = dashboardKey(userId);
 
-  // The cache is the single source of truth, including for optimistic
-  // updates. Keeping optimism in component state instead — as this did — meant
-  // a completion logged offline disappeared from the UI on reload while still
-  // sitting unsent in the outbox, because only the cache is persisted.
-  const habits = useMemo(() => data?.habits ?? [], [data]);
   const firstName = data?.firstName ?? null;
   const isClient = useIsClient();
   /** Render the real views only once there is something real to render. */
@@ -324,6 +320,17 @@ export function DashboardClient({ headerAction }: DashboardClientProps) {
   // The payload carries the user's stored timezone; before it arrives, fall
   // back to the browser's, so dates are right from the first paint.
   const timezone = data?.timezone || getBrowserTimezone() || DEFAULT_TIMEZONE;
+
+  // The cache is the single source of truth, including for optimistic
+  // updates. Keeping optimism in component state instead — as this did — meant
+  // a completion logged offline disappeared from the UI on reload while still
+  // sitting unsent in the outbox, because only the cache is persisted.
+  //
+  // Every view lists habits by when they start today.
+  const habits = useMemo(
+    () => sortByStart(data?.habits ?? [], getDayOfWeek(new Date(), timezone)),
+    [data, timezone],
+  );
 
   const completeHabit = useCompleteHabit();
   const confirmSharing = useConfirmSharing();
