@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { forbidden, isInternalCaller } from "../_shared/internal-caller.ts";
+import { endPush, startPush, type ReminderWords } from "./reminder-push.ts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -8,7 +9,7 @@ import { forbidden, isInternalCaller } from "../_shared/internal-caller.ts";
 interface HabitDue {
   id: string;
   title: string;
-  emoji: string;
+  emoji: string | null;
   user_id: string;
   notification_prefs: {
     quiet_start?: string;
@@ -20,6 +21,14 @@ interface HabitDue {
   /** The day the reminder is for: the day before, for 23:50 reminded at midnight (058). */
   reminder_date?: string;
 }
+
+/** A habit whose time is up today with nothing logged (061). */
+interface HabitEnded extends HabitDue {
+  partner_count: number;
+}
+
+/** The habits column that records each reminder, so a day's goes out once. */
+type SentColumn = "last_reminder_date" | "last_end_reminder_date";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -111,54 +120,84 @@ Deno.serve(async (req) => {
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
   const supabase = createClient(supabaseUrl, serviceRoleKey);
 
-  const { data: habits, error } = await supabase.rpc("get_habits_due_for_reminder", {
-    check_ts: new Date().toISOString(),
-  });
+  const checkTs = new Date().toISOString();
+  const [started, ended] = await Promise.all([
+    supabase.rpc("get_habits_due_for_reminder", { check_ts: checkTs }),
+    supabase.rpc("get_habits_due_for_end_reminder", { check_ts: checkTs }),
+  ]);
 
-  if (error) {
-    console.error("get_habits_due_for_reminder RPC error:", error);
-    return new Response(JSON.stringify({ error: error.message }), { status: 500 });
+  if (started.error) {
+    console.error("get_habits_due_for_reminder RPC error:", started.error);
+  }
+  if (ended.error) {
+    console.error("get_habits_due_for_end_reminder RPC error:", ended.error);
+  }
+  // One failing doesn't hold back the other's reminders.
+  if (started.error && ended.error) {
+    return new Response(JSON.stringify({ error: started.error.message }), { status: 500 });
   }
 
-  const dueHabits = (habits ?? []) as HabitDue[];
-  if (dueHabits.length === 0) {
-    return new Response(
-      JSON.stringify({ ok: true, checked: 0, sent: 0 }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    );
-  }
+  const startedHabits = (started.data ?? []) as HabitDue[];
+  // A window shorter than a quarter hour starts and ends in one run. Its
+  // start goes out now, and its end on the next.
+  const startingNow = new Set(startedHabits.map((h) => h.id));
+  const endedHabits = ((ended.data ?? []) as HabitEnded[]).filter(
+    (h) => !startingNow.has(h.id),
+  );
 
   // Collect push tasks, respecting quiet hours
   const pushTasks: Array<{
     habitId: string;
+    column: SentColumn;
     reminderDate: string;
     fn: () => Promise<boolean>;
   }> = [];
 
-  for (const habit of dueHabits) {
-    if (isInQuietHours(habit.notification_prefs, habit.timezone)) continue;
+  const addTask = (
+    habit: HabitDue,
+    column: SentColumn,
+    words: ReminderWords,
+    type: string,
+  ) => {
+    if (isInQuietHours(habit.notification_prefs, habit.timezone)) return;
 
     pushTasks.push({
       habitId: habit.id,
+      column,
       // Before 058 the RPC returned no date; today's local date was its day.
       reminderDate: habit.reminder_date ?? localDateKey(habit.timezone),
       fn: () =>
         sendPush(supabaseUrl, {
-          title: `${habit.emoji} Time for ${habit.title}`,
-          body: "Tap to log your completion",
+          ...words,
           url: "/main/dashboard",
-          type: "habit_reminder",
+          type,
           user_id: habit.user_id,
         }),
     });
+  };
+
+  for (const habit of startedHabits) {
+    addTask(habit, "last_reminder_date", startPush(habit), "habit_reminder");
+  }
+  for (const habit of endedHabits) {
+    addTask(
+      habit,
+      "last_end_reminder_date",
+      endPush(habit, habit.partner_count),
+      // The type is the notification's tag, and a push whose tag is already in
+      // the tray replaces that one without a sound. Each habit has its own, so
+      // none is swallowed by another's.
+      `habit_unlogged:${habit.id}`,
+    );
   }
 
   // Send in batches of 50 concurrent requests, tracking which were delivered.
-  // A failed push is neither counted nor recorded in last_reminder_date.
+  // A failed push is neither counted nor recorded, so it isn't taken as sent.
   const BATCH_SIZE = 50;
   let sent = 0;
-  // Delivered habit IDs, grouped by the local date each reminder was for
-  const sentByDate = new Map<string, string[]>();
+  // Delivered habit IDs, grouped by the column that records the reminder and
+  // the local date it was for
+  const delivered = new Map<string, { column: SentColumn; date: string; ids: string[] }>();
 
   for (let i = 0; i < pushTasks.length; i += BATCH_SIZE) {
     const batch = pushTasks.slice(i, i + BATCH_SIZE);
@@ -167,8 +206,11 @@ Deno.serve(async (req) => {
       const result = results[j];
       if (result.status === "fulfilled" && result.value) {
         sent++;
-        const date = batch[j].reminderDate;
-        sentByDate.set(date, [...(sentByDate.get(date) ?? []), batch[j].habitId]);
+        const { column, reminderDate: date, habitId } = batch[j];
+        const key = `${column} ${date}`;
+        const group = delivered.get(key) ?? { column, date, ids: [] };
+        group.ids.push(habitId);
+        delivered.set(key, group);
       }
     }
   }
@@ -176,15 +218,12 @@ Deno.serve(async (req) => {
   // Record the reminder under the local date it was for, not UTC — the RPC
   // dedups against that date, so a UTC date that has already rolled over
   // (evenings in the Americas) would suppress the next day's reminder.
-  for (const [date, habitIds] of sentByDate) {
-    await supabase
-      .from("habits")
-      .update({ last_reminder_date: date })
-      .in("id", habitIds);
+  for (const { column, date, ids } of delivered.values()) {
+    await supabase.from("habits").update({ [column]: date }).in("id", ids);
   }
 
   return new Response(
-    JSON.stringify({ ok: true, checked: dueHabits.length, sent }),
+    JSON.stringify({ ok: true, checked: startedHabits.length + endedHabits.length, sent }),
     { status: 200, headers: { "Content-Type": "application/json" } },
   );
 });

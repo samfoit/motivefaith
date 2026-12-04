@@ -131,6 +131,24 @@ export function windowOn(tw: HabitTimeWindow | null, weekday: number): DayWindow
   return own !== undefined ? own : usualWindow(tw);
 }
 
+/**
+ * Habits in the order they start on a weekday (0 = Sunday). Those with no set
+ * time that day come last, and ties keep the order they came in.
+ */
+export function sortByStart<T extends { time_window: unknown }>(
+  habits: T[],
+  weekday: number,
+): T[] {
+  return habits
+    .map((habit) => ({
+      habit,
+      start: windowOn(parseTimeWindow(habit.time_window), weekday)?.start || "99:99",
+    }))
+    // Times are stored as zero-padded "HH:MM", so they compare as text.
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0))
+    .map(({ habit }) => habit);
+}
+
 /** Scheduled days that keep one window: null for no set time. */
 export interface WindowGroup {
   days: number[];
