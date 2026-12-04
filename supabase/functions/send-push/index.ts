@@ -32,6 +32,8 @@ interface PushPayload {
     | "group_message"
     | "weekly_summary"
     | "habit_reminder"
+    // One per habit, so each late habit's reminder is heard.
+    | `habit_unlogged:${string}`
     // Kept apart so an unanswered invitation is not replaced in the tray by
     // news that someone accepted a different one — the service worker uses
     // `type` as the notification tag.

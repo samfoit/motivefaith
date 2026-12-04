@@ -178,7 +178,7 @@ export function NotificationPreferences({
 
       <ToggleRow
         label="Habit Reminders"
-        description="Get reminded when it's time for a habit"
+        description="When a habit starts, and after it ends if you haven't checked in"
         checked={prefs.habit_reminders}
         onCheckedChange={(v) => update({ habit_reminders: v })}
       />
