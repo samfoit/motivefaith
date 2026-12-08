@@ -3,6 +3,12 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MessageBubble } from "@/components/social/ChatParts";
 
+// A photo message resolves its media through Storage. Left real, that lookup
+// fires on a timer after the test ends and fails for want of a Supabase URL.
+vi.mock("@/lib/utils/evidence", () => ({
+  resolveEvidenceUrl: async (path: string) => `https://storage.test/${path}`,
+}));
+
 function renderWithQuery(ui: React.ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);

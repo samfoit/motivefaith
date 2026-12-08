@@ -1,7 +1,7 @@
 import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import http from "node:http";
 import dns from "node:dns";
-import { PassThrough } from "node:stream";
+import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import {
   BlockedUrlError,
@@ -124,11 +124,11 @@ describe("previewKey", () => {
 });
 
 describe("readLimited", () => {
+  // Readable.from hands over each chunk on its own. A PassThrough written in
+  // advance may give them all as one on some Node versions (22 does), and
+  // then nothing is left unread to stop before.
   function stream(...chunks: string[]) {
-    const s = new PassThrough();
-    for (const c of chunks) s.write(Buffer.from(c));
-    s.end();
-    return s;
+    return Readable.from(chunks.map((c) => Buffer.from(c)));
   }
   const source = () => ({ destroy: vi.fn() }) as unknown as http.IncomingMessage;
 
